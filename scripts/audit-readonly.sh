@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Static guard: only name-updates.js and address-updates.js may write to LGL.
+# Static guard: only the four previewed writer modules may write to LGL
+# (name-updates.js, address-updates.js, constituent-creates.js, gift-creates.js).
 # Every other source file (recursively, excluding node_modules, test/, .git and
 # .claude worktrees) must
 #  1. not name a write HTTP method,
@@ -8,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-writers='^\./(name-updates|address-updates)\.js$'
+writers='^\./(name-updates|address-updates|constituent-creates|gift-creates)\.js$'
 sources=()
 while IFS= read -r file; do
   [[ "$file" =~ $writers ]] || sources+=("$file")
@@ -24,16 +25,16 @@ report() {
   fi
 }
 
-report "a write HTTP method outside the name/address-update modules" \
+report "a write HTTP method outside the writer modules" \
   "$(grep -nEi "[\"'](POST|PATCH|PUT|DELETE)[\"']" "${sources[@]}" || true)"
 
 non_client=()
 for file in "${sources[@]}"; do [ "$file" = "./lgl.js" ] || non_client+=("$file"); done
-report "a direct fetch() outside lgl.js and the update modules" \
+report "a direct fetch() outside lgl.js and the writer modules" \
   "$(grep -nE "\bfetch[[:space:]]*\(" "${non_client[@]}" || true)"
 
 report "an import of a raw write transport outside its own module" \
-  "$(grep -nE "\b(patchConstituentName|postStreetAddress|patchStreetAddress)\b" "${sources[@]}" || true)"
+  "$(grep -nE "\b(patchConstituentName|postStreetAddress|patchStreetAddress|postConstituent|postGift)\b" "${sources[@]}" || true)"
 
 if [ "$failed" -ne 0 ]; then exit 1; fi
-echo "OK: writes are confined to name-updates.js and address-updates.js (${#sources[@]} other files checked)."
+echo "OK: writes are confined to the four writer modules (${#sources[@]} other files checked)."

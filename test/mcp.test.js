@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-test("stdio MCP exposes thirteen tools, validates inputs, and completes mocked name and address edits", async () => {
+test("stdio MCP exposes nineteen tools, validates inputs, and completes mocked name and address edits", async () => {
   const client = new Client({ name: "offline-test-client", version: "1.0.0" });
   const transport = new StdioClientTransport({ command: process.execPath, args: [
     "--import", fileURLToPath(new URL("./fixtures/mock-api.js", import.meta.url)),
@@ -13,9 +13,10 @@ test("stdio MCP exposes thirteen tools, validates inputs, and completes mocked n
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 13);
+    assert.equal(tools.length, 19);
     for (const name of ["search_constituents", "get_constituent", "get_constituent_gifts",
-      "search_gifts", "list_funds", "list_appeals", "list_gift_categories", "list_gift_types"]) {
+      "search_gifts", "list_funds", "list_appeals", "list_gift_categories", "list_gift_types",
+      "list_payment_types", "list_campaigns"]) {
       assert.ok(tools.find(tool => tool.name === name));
     }
     const previewTool = tools.find(tool => tool.name === "preview_constituent_name_update");
@@ -63,5 +64,19 @@ test("stdio MCP exposes thirteen tools, validates inputs, and completes mocked n
     const inactive = await call("apply_constituent_address_update", { confirmation_token: inactivePreview.body.confirmation_token, confirmed: true });
     assert.equal(inactive.body.verified, true, JSON.stringify(inactive.body));
     assert.equal(inactive.body.address.not_current, true);
+
+    // Create tools: previews are read-only, applies are not, and nothing edits or deletes gifts.
+    for (const name of ["preview_create_constituent", "preview_add_gift"]) {
+      assert.equal(tools.find(tool => tool.name === name).annotations.readOnlyHint, true);
+    }
+    for (const name of ["apply_create_constituent", "apply_add_gift"]) {
+      assert.equal(tools.find(tool => tool.name === name).annotations.readOnlyHint, false);
+    }
+    assert.equal(tools.some(tool => /(update|edit|delete)_gift/.test(tool.name)), false);
+    const giftPreview = await call("preview_add_gift", { constituent_id: 42, amount: 25, gift_date: "2026-01-02", fund: "Shades" });
+    assert.equal(giftPreview.error, false, JSON.stringify(giftPreview.body));
+    const gift = await call("apply_add_gift", { confirmation_token: giftPreview.body.confirmation_token, confirmed: true });
+    assert.equal(gift.body.verified, true, JSON.stringify(gift.body));
+    assert.equal(gift.body.gift.id, 900);
   } finally { await client.close(); }
 });

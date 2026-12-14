@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Little Green Light MCP: existing lookups remain read-only. Separate
-// preview/apply pairs permit only name edits and street-address edits on
-// existing constituents.
+// Little Green Light MCP: lookups are read-only. Separate preview/apply pairs
+// permit only name edits and street-address edits on existing constituents,
+// creating a new constituent, and adding a gift to an existing constituent.
 // Native Stewards are not exposed by the published LGL API.
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -11,11 +11,13 @@ import { request, getList, getAllList, getCachedLookup, LglError } from "./lgl.j
 import { shapeConstituent, shapeGift, shapeLookup, summarizeGiving, truncationNote } from "./shape.js";
 import { nameUpdates, NAME_FIELDS } from "./name-updates.js";
 import { addressUpdates, ACTIONS, ADDRESS_TYPES } from "./address-updates.js";
+import { giftCreates } from "./gift-creates.js";
+import { constituentCreates } from "./constituent-creates.js";
 
 const server = new McpServer({
   name: "lgl-mcp",
-  version: "0.3.0",
-  title: "Little Green Light (lookups, name and address updates)",
+  version: "0.4.0",
+  title: "Little Green Light (lookups, name and address updates, new constituents and gifts)",
 });
 
 // --- shared helpers ----------------------------------------------------
@@ -68,6 +70,8 @@ const LOOKUPS = [
   { name: "list_appeals", path: "/appeals", noun: "appeals" },
   { name: "list_gift_categories", path: "/gift_categories", noun: "gift categories" },
   { name: "list_gift_types", path: "/gift_types", noun: "gift types" },
+  { name: "list_payment_types", path: "/payment_types", noun: "payment types" },
+  { name: "list_campaigns", path: "/campaigns", noun: "campaigns" },
 ];
 
 for (const { name, path, noun } of LOOKUPS) {
@@ -290,6 +294,131 @@ server.registerTool(
   },
   safe(async args => {
     const result = await addressUpdates.apply(args);
+    return { ...textResult(result), ...(result.verified === false ? { isError: true } : {}) };
+  }),
+);
+
+// --- new constituents --------------------------------------------------------
+
+const idParam = z.union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive()]);
+const nameText = z.string().max(250).optional();
+
+server.registerTool(
+  "preview_create_constituent",
+  {
+    title: "Preview a new constituent",
+    description:
+      "Does not write. Searches LGL for the same name and email first; if a likely match " +
+      "exists it returns possible_duplicate instead of a preview (use the existing record, " +
+      "or pass allow_possible_duplicate: true once the user confirms it is a different " +
+      "person). Otherwise previews one new individual (first_name and last_name) or " +
+      "organization (is_org: true, org_name), with an optional email, phone and one US " +
+      "street address (street, city, state, postal_code in separate fields; becomes " +
+      "preferred). Returns a one-use confirmation token. Show the preview to the user and " +
+      "obtain approval before applying. LGL generates addressee and salutation once at " +
+      "creation when they are omitted.",
+    inputSchema: {
+      is_org: z.boolean().optional(),
+      prefix: nameText, first_name: nameText, middle_name: nameText, last_name: nameText, suffix: nameText,
+      spouse_name: nameText.describe("Spouse's name as text; does not create or link a record."),
+      org_name: nameText.describe("Organizations only."),
+      addressee: nameText.describe("e.g. 'Susan Skilton & John Kaiser'. Omit to let LGL generate it."),
+      salutation: nameText.describe("e.g. 'Susan'. Omit to let LGL generate it."),
+      email: z.string().max(250).optional(),
+      email_type: z.string().max(50).optional().describe("LGL email type name; default Home."),
+      phone: z.string().max(30).optional(),
+      phone_type: z.string().max(50).optional().describe("LGL phone type name; default Home."),
+      address: z.object({
+        street: z.string().max(250).describe("Street lines only; never city/state/ZIP."),
+        city: z.string().max(100),
+        state: z.string().max(30).describe("Two-letter US state code."),
+        postal_code: z.string().max(10),
+        address_type: z.enum(ADDRESS_TYPES).optional(),
+      }).strict().optional(),
+      allow_possible_duplicate: z.boolean().optional(),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  safe(async args => textResult(await constituentCreates.preview(args))),
+);
+
+server.registerTool(
+  "apply_create_constituent",
+  {
+    title: "Create an approved new constituent",
+    description:
+      "Create the one constituent in an approved preview. Requires explicit user approval " +
+      "of that preview. Re-runs the duplicate search and refuses if its results changed, " +
+      "sends exactly one POST without retries, then re-reads and verifies the names, " +
+      "email, phone and address. Returns the new constituent id.",
+    inputSchema: {
+      confirmation_token: z.string().regex(/^[a-f0-9]{48}$/),
+      confirmed: z.literal(true).describe("True only after the user approves the exact preview."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  safe(async args => {
+    const result = await constituentCreates.apply(args);
+    return { ...textResult(result), ...(result.verified === false ? { isError: true } : {}) };
+  }),
+);
+
+// --- new gifts ----------------------------------------------------------------
+
+const refParam = z.union([z.string().min(1).max(250), z.number().int().positive()]);
+
+server.registerTool(
+  "preview_add_gift",
+  {
+    title: "Preview a new gift",
+    description:
+      "Does not write. Previews one gift on an existing constituent. fund, appeal, " +
+      "campaign, gift_type (default Gift), gift_category (default Donation) and " +
+      "payment_type take an LGL id or an exact name (see the list_* tools). Record the " +
+      "gross amount. If the constituent already has a gift with the same amount and date " +
+      "(or check number) it returns possible_duplicate instead; pass allow_duplicate: true " +
+      "only after the user confirms it is a separate gift. Returns a one-use confirmation " +
+      "token. Show the preview to the user and obtain approval before applying. Does not " +
+      "set gift custom fields, soft credits, acknowledgement templates or Stewards.",
+    inputSchema: {
+      constituent_id: idParam,
+      amount: z.number().positive().describe("Gross gift amount in dollars."),
+      gift_date: z.string().describe("YYYY-MM-DD: the date on the check or payment."),
+      deposit_date: z.string().optional().describe("YYYY-MM-DD, when deposited."),
+      deposited_amount: z.number().positive().optional(),
+      deductible_amount: z.number().positive().optional(),
+      fund: refParam,
+      appeal: refParam.optional(),
+      campaign: refParam.optional(),
+      gift_type: refParam.optional(),
+      gift_category: refParam.optional(),
+      payment_type: refParam.optional(),
+      check_number: z.union([z.string().max(50), z.number().int().nonnegative()]).optional(),
+      note: z.string().max(2000).optional(),
+      allow_duplicate: z.boolean().optional(),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  safe(async args => textResult(await giftCreates.preview(args))),
+);
+
+server.registerTool(
+  "apply_add_gift",
+  {
+    title: "Add an approved gift",
+    description:
+      "Add the one gift in an approved preview. Requires explicit user approval of that " +
+      "preview. Re-reads the constituent and its gifts and refuses if anything changed, " +
+      "sends exactly one POST without retries, then re-reads the gifts and verifies " +
+      "exactly one new gift matching the preview. Never edits or deletes existing gifts.",
+    inputSchema: {
+      confirmation_token: z.string().regex(/^[a-f0-9]{48}$/),
+      confirmed: z.literal(true).describe("True only after the user approves the exact preview."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  safe(async args => {
+    const result = await giftCreates.apply(args);
     return { ...textResult(result), ...(result.verified === false ? { isError: true } : {}) };
   }),
 );

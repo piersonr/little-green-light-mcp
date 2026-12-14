@@ -4,14 +4,25 @@ Operating knowledge for working against the Moraga Community Foundation's Little
 Green Light account. Everything here was verified against the live account on
 **2026-10-14** unless noted. Re-verify before relying on an id or a behavior.
 
-## Writes are confined to two previewed modules
+## Writes are confined to four previewed modules
 
 `lgl.js` exposes only a GET request function. The only write transports are
-`name-updates.js` (name fields) and `address-updates.js` (street addresses: add,
-update, mark not current). Both require a preview, an approved one-use token, one
-write with no retries and a verifying re-read. Run `npm run audit:safety` after
-any change. Other writes belong in a one-off script outside this repo, or in the
-`mcf-peer-fundraising` WordPress plugin, which owns the automated write path.
+`name-updates.js` (name fields), `address-updates.js` (street addresses: add,
+update, mark not current), `constituent-creates.js` (one new constituent, with
+optional email, phone and street address) and `gift-creates.js` (one new gift on
+an existing constituent). All four require a preview, an approved one-use token,
+one write with no retries and a verifying re-read. The two create modules also
+refuse a preview while a likely duplicate exists (same name or email; same gift
+amount and date, or check number) unless the caller confirms it is distinct.
+Run `npm run audit:safety` after any change. Other writes belong in a one-off
+script outside this repo, or in the `mcf-peer-fundraising` WordPress plugin,
+which owns the automated write path.
+
+The create endpoints (`POST /constituents`, `POST /constituents/{id}/gifts`)
+were added on 2026-12-13 from LGL's published API docs and offline tests only.
+Check the first live records in the staff app, then record what was confirmed
+here. Not supported by the gift tool: gift custom fields (Referral source,
+Referring board member), soft credits, ack templates, and native Stewards.
 
 ## Deletions are Rob's to perform
 
@@ -79,6 +90,7 @@ have no reference to an address.
 | Gift category: Donation | 6004 |
 | Gift type: Gift / In Honor of / In Memory of | 1 / 10 / 11 |
 | Payment type: Credit Card / Stripe | 1534 / 1549 |
+| Payment type: Check | not yet confirmed — use `list_payment_types` |
 | Ack template: Shade Campaign Donation Ack (**letter**) | 544 |
 | Ack template: Shade (**email**) | 554 |
 

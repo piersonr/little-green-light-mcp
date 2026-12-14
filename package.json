@@ -1,8 +1,8 @@
 {
   "name": "lgl-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Little Green Light lookups and previewed, verified constituent name and street-address updates",
+  "description": "Little Green Light lookups and previewed, verified constituent name and street-address updates, new constituents and new gifts",
   "type": "module",
   "main": "index.js",
   "engines": { "node": ">=18" },
