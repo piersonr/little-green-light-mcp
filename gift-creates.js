@@ -42,6 +42,12 @@ const REFS = Object.freeze({
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+// GET /constituents/{id}/gifts returns compact rows (id, gift type, `amount`,
+// `date`), not full gifts: confirmed live 2026-12-13. Full gifts, with fund,
+// payment type, check number and note, come only from /gifts/search.
+const amountOf = g => Number(g?.received_amount ?? g?.amount);
+const dateOf = g => g?.received_date ?? g?.date ?? null;
+
 function fail(message) { throw new LglError(message); }
 
 function exactId(value, label) {
@@ -114,13 +120,13 @@ function identityOf(record) {
 export function shapeSavedGift(g) {
   return {
     id: g.id,
-    received_date: g.received_date ?? null,
-    received_amount: g.received_amount ?? null,
-    fund: g.fund_name ?? null,
-    appeal: g.appeal_name ?? null,
-    campaign: g.campaign_name ?? null,
+    received_date: dateOf(g),
+    received_amount: Number.isFinite(amountOf(g)) ? amountOf(g) : null,
+    fund: g.fund_name ?? g.fund_id ?? null,
+    appeal: g.appeal_name ?? g.appeal_id ?? null,
+    campaign: g.campaign_name ?? g.campaign_id ?? null,
     gift_type: g.gift_type_name ?? null,
-    payment_type: g.payment_type_name ?? null,
+    payment_type: g.payment_type_name ?? g.payment_type_id ?? null,
     check_number: g.check_number ?? null,
     deposit_date: g.deposit_date ?? null,
   };
@@ -158,10 +164,38 @@ async function readGifts(read, id) {
   fail("This constituent has too many gifts to check for duplicates. No gift was prepared.");
 }
 
+/**
+ * The full saved gift, found by id in /gifts/search for its received date.
+ * Returns null when it is not there.
+ */
+async function readFullGift(read, giftId, receivedDate) {
+  let offset = 0;
+  for (let page = 0; page < 20; page++) {
+    const payload = await read("/gifts/search", {
+      "q[]": [`date_from=${receivedDate}`, `date_to=${receivedDate}`], limit: 100, offset });
+    const batch = payload?.items;
+    if (!Array.isArray(batch)) fail("LGL returned an unexpected gift search result.");
+    const hit = batch.find(g => g?.id === giftId);
+    if (hit) return hit;
+    offset += batch.length;
+    if (batch.length === 0 || offset >= Number(payload?.total_items ?? 0)) return null;
+  }
+  return null;
+}
+
+// LGL fills in `categories` (the derived Giving Status) in the background,
+// seconds after a constituent is created and again after a gift posts, so it
+// is left out of the stale check. Confirmed live 2026-12-13: a gift preview
+// made right after a create was refused for this alone.
+function staleView(record) {
+  const { categories, ...rest } = record;
+  return rest;
+}
+
 async function readState(read, id) {
   const record = await readRecord(read, id);
   const gifts = await readGifts(read, id);
-  return { record, gifts };
+  return { record: staleView(record), gifts };
 }
 
 // --- fixed write transport -------------------------------------------------
@@ -261,12 +295,14 @@ export function createGiftCreateService({
 
     const { record, gifts } = await readState(read, id);
 
-    // Same amount on the same date, or the same check number, is treated as a
-    // likely double entry unless the caller says it is intentional.
+    // Same amount on the same date is treated as a likely double entry unless
+    // the caller says it is intentional. The constituent's gift list carries
+    // no check numbers, so a check number match is only seen when a row
+    // happens to include one.
     const duplicates = gifts.filter(g =>
-      (Math.abs(Number(g.received_amount) - amount) < 0.005 && g.received_date === giftDate) ||
-      (checkNumber && String(g.check_number ?? "").trim() === checkNumber &&
-        Math.abs(Number(g.received_amount) - amount) < 0.005));
+      (Math.abs(amountOf(g) - amount) < 0.005 && dateOf(g) === giftDate) ||
+      (checkNumber && g.check_number != null && String(g.check_number).trim() === checkNumber &&
+        Math.abs(amountOf(g) - amount) < 0.005));
     if (duplicates.length && args.allow_duplicate !== true) {
       return {
         status: "possible_duplicate",
@@ -361,8 +397,15 @@ export function createGiftCreateService({
       const missing = plan.beforeIds.filter(gid => !gifts.some(g => g.id === gid));
       if (missing.length) problems.push({ issue: `existing gifts missing after the write: ${missing.join(", ")}` });
       if (added.length !== 1) problems.push({ issue: `expected exactly one new gift, found ${added.length}` });
-      const saved = added.length === 1 ? added[0] : null;
+      let saved = added.length === 1 ? added[0] : null;
+      let full = null;
       if (saved) {
+        try { full = await readFullGift(read, saved.id, plan.payload.received_date); }
+        catch { full = null; }
+        if (full) saved = full;
+        else problems.push({ gift_id: saved.id, issue: "the new gift could not be read in full from LGL's gift search, so its fields could not be verified" });
+      }
+      if (full) {
         const diff = compareGift(saved, plan.payload);
         if (diff.length) problems.push({ gift_id: saved.id, issue: "saved gift does not match the preview", fields: diff });
         if (Number.isSafeInteger(response?.id) && response.id !== saved.id) {

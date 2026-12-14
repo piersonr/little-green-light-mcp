@@ -14,8 +14,13 @@ const LOOKUPS = {
   "/payment_types": { items: [{ id: 1529, name: "Check" }, { id: 1534, name: "Credit Card" }] },
 };
 
-function fixture({ gifts = [], misbehave = g => g, failWrite, response } = {}) {
-  const state = { gifts: structuredClone(gifts), record: { id: 42, is_org: false, first_name: "Susan", last_name: "Example", updated_at: "u" } };
+// The constituent gift list returns compact rows; full gifts only come from
+// /gifts/search, as on the live account.
+const compact = g => ({ id: g.id, constituent_id: g.constituent_id, gift_type_id: g.gift_type_id ?? 1,
+  gift_type_name: g.gift_type_name ?? "Gift", amount: Number(g.received_amount), date: g.received_date });
+
+function fixture({ gifts = [], misbehave = g => g, failWrite, response, searchMisses = false } = {}) {
+  const state = { gifts: structuredClone(gifts), record: { id: 42, is_org: false, first_name: "Susan", last_name: "Example", updated_at: "u", categories: [] } };
   const writes = [];
   let nextId = 900;
   const service = createGiftCreateService({
@@ -26,8 +31,13 @@ function fixture({ gifts = [], misbehave = g => g, failWrite, response } = {}) {
       if (LOOKUPS[path]) return structuredClone(LOOKUPS[path]);
       if (path === "/constituents/42") return structuredClone(state.record);
       if (path === "/constituents/42/gifts") {
-        const items = state.gifts.slice(params.offset, params.offset + params.limit);
-        return { total_items: state.gifts.length, items: structuredClone(items) };
+        const items = state.gifts.slice(params.offset, params.offset + params.limit).map(compact);
+        return { total_items: state.gifts.length, items };
+      }
+      if (path === "/gifts/search") {
+        const [from, to] = params["q[]"].map(t => t.split("=")[1]);
+        const all = searchMisses ? [] : state.gifts.filter(g => g.received_date >= from && g.received_date <= to);
+        return { total_items: all.length, items: structuredClone(all.slice(params.offset, params.offset + params.limit)) };
       }
       throw new Error(`unexpected read ${path}`);
     },
@@ -36,8 +46,8 @@ function fixture({ gifts = [], misbehave = g => g, failWrite, response } = {}) {
       writes.push({ id, body: structuredClone(body) });
       if (failWrite) throw failWrite;
       const { gift_type_name, ...rest } = body;
-      const saved = misbehave({ id: nextId++, constituent_id: id, gift_type_name, fund_name: "Shades",
-        ...rest, received_amount: String(body.received_amount) });
+      const saved = misbehave({ id: nextId++, constituent_id: id, gift_type_name, fund_name: null,
+        deductible_amount: body.received_amount, ...rest });
       state.gifts.push(saved);
       return response === undefined ? { id: saved.id } : response;
     },
@@ -66,15 +76,38 @@ test("previews a check gift with names resolved to ids, then creates and verifie
   assert.equal(s.writes.length, 1);
 });
 
-test("refuses a likely duplicate unless allowed", async () => {
+test("refuses a likely duplicate from the compact gift list unless allowed", async () => {
   const s = fixture({ gifts: [{ id: 5, received_amount: "1000.0", received_date: "2026-12-10" }] });
   const p = await s.preview(ok);
   assert.equal(p.status, "possible_duplicate");
   assert.equal(p.confirmation_token, undefined);
+  assert.equal(p.matching_gifts[0].received_amount, 1000);
   const again = await s.preview({ ...ok, allow_duplicate: true });
   assert.equal(again.status, "preview");
-  const byCheck = fixture({ gifts: [{ id: 6, received_amount: 1000, received_date: "2026-11-01", check_number: "128" }] });
-  assert.equal((await byCheck.preview(ok)).status, "possible_duplicate");
+});
+
+test("a background Giving Status update does not void the preview", async () => {
+  const s = fixture();
+  const p = await s.preview(ok);
+  s.state.record.categories = [{ id: 1379, name: "Giving Status", keywords: [{ id: 13114, name: "Non Donor" }] }];
+  const r = await apply(s, p);
+  assert.equal(r.verified, true, JSON.stringify(r));
+});
+
+test("a name change still voids the preview", async () => {
+  const s = fixture();
+  const p = await s.preview(ok);
+  s.state.record.last_name = "Changed";
+  await assert.rejects(apply(s, p), /changed since the preview/);
+  assert.equal(s.writes.length, 0);
+});
+
+test("verification reads the full gift from gift search and fails if it is not there", async () => {
+  const s = fixture({ searchMisses: true });
+  const r = await apply(s, await s.preview(ok));
+  assert.equal(r.verified, false);
+  assert.match(r.problems[0].issue, /could not be read in full/);
+  assert.equal(s.writes.length, 1);
 });
 
 test("validates amounts, dates and references before reading the constituent", async () => {

@@ -18,11 +18,27 @@ Run `npm run audit:safety` after any change. Other writes belong in a one-off
 script outside this repo, or in the `mcf-peer-fundraising` WordPress plugin,
 which owns the automated write path.
 
-The create endpoints (`POST /constituents`, `POST /constituents/{id}/gifts`)
-were added on 2026-12-13 from LGL's published API docs and offline tests only.
-Check the first live records in the staff app, then record what was confirmed
-here. Not supported by the gift tool: gift custom fields (Referral source,
-Referring board member), soft credits, ack templates, and native Stewards.
+The create endpoints were first used live on 2026-12-13 (constituent 948209,
+gift 906679). Confirmed then:
+
+- `POST /constituents` with nested `email_addresses` and `street_addresses`
+  creates the record in one call and returns its id. Addressee, salutation,
+  `alt_*` and `annual_report_name` were generated from the first and last name
+  (the middle name was left out of them).
+- LGL sets `categories` (Giving Status) in the background seconds after a
+  create, and again after a gift posts. The gift tool leaves `categories` out
+  of its stale check for that reason.
+- `POST /constituents/{id}/gifts` saved every field sent, including
+  `deposit_date`, `check_number` and `note`; LGL filled `deductible_amount` and
+  `deposited_amount` with the received amount.
+- **`GET /constituents/{id}/gifts` returns compact rows only**: `id`,
+  `gift_type_id`, `gift_type_name`, `amount`, `date`. No fund, payment type,
+  check number or note. The full gift comes from `/gifts/search` (by date),
+  where `*_name` fields are null unless expanded but every `*_id` is present.
+  The gift tool verifies against the search result.
+
+Not supported by the gift tool: gift custom fields (Referral source, Referring
+board member), soft credits, ack templates, and native Stewards.
 
 ## Deletions are Rob's to perform
 
@@ -84,13 +100,14 @@ have no reference to an address.
 | Fund: General Fund | 2459 |
 | Fund: Shades (campaign-specific) | 2454 |
 | Campaign: Shades for All Access Playground | 844 |
+| Campaign: Shade Structure Campaign (exists; past shade gifts do not use it) | 849 |
 | Appeal: Website Donation | 3004 |
 | Appeal: Shades | 2984 |
 | Appeal: Peer Fundraising Pages | 2989 |
 | Gift category: Donation | 6004 |
 | Gift type: Gift / In Honor of / In Memory of | 1 / 10 / 11 |
 | Payment type: Credit Card / Stripe | 1534 / 1549 |
-| Payment type: Check | not yet confirmed — use `list_payment_types` |
+| Payment type: Check / Cash / ACH-EFT | 1529 / 1524 / 1544 |
 | Ack template: Shade Campaign Donation Ack (**letter**) | 544 |
 | Ack template: Shade (**email**) | 554 |
 
