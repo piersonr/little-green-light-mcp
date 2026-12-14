@@ -23,10 +23,11 @@ Fund, appeal, campaign, gift type (default Gift), gift category (default
 Donation) and payment type accept an id or an exact name. Amounts must be
 positive with at most two decimals; dates must be real and not in the future;
 a deposit date cannot precede the gift date. A gift with the same amount and
-date, or the same check number and amount, returns `possible_duplicate` unless
-`allow_duplicate: true`. Apply re-reads the constituent and every gift, refuses
-if anything changed, sends one `POST /constituents/{id}/gifts`, and verifies
-exactly one new gift whose saved fields match what was sent. A sent field LGL
+date returns `possible_duplicate` unless `allow_duplicate: true`. (LGL's
+per-constituent gift list has no check numbers, so a repeat check entered
+under a different date is not caught.) Apply re-reads the constituent and every gift, refuses
+if anything changed, sends one `POST /constituents/{id}/gifts`, finds exactly one new gift id, and
+verifies its full record from `/gifts/search` against what was sent. A sent field LGL
 does not return fails verification. Existing gifts are never edited or deleted,
 and custom fields, soft credits, ack templates and Stewards are not set.
 

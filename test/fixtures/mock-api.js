@@ -43,13 +43,16 @@ globalThis.fetch = async (input, options = {}) => {
     return json({ items: [{ id: 1, name: "Home" }, { id: 2, name: "Work" }] });
   }
   if (path === `${API}/constituents/42/gifts`) {
-    if (method === "GET") return json({ total_items: gifts.length, items: gifts });
+    if (method === "GET") return json({ total_items: gifts.length, items: gifts.map(g => ({ id: g.id,
+      constituent_id: g.constituent_id, gift_type_id: g.gift_type_id, gift_type_name: g.gift_type_name,
+      amount: g.received_amount, date: g.received_date })) });
     if (method === "POST") {
       const { gift_type_name, ...body } = JSON.parse(options.body);
       gifts.push({ id: 900 + gifts.length, constituent_id: 42, gift_type_name, ...body });
       return json({ id: 900 + gifts.length - 1 });
     }
   }
+  if (path === `${API}/gifts/search` && method === "GET") return json({ total_items: gifts.length, items: gifts });
   if (path === `${API}/funds` && method === "GET") return json({ items: [{ id: 2454, name: "Shades" }] });
   if (path === `${API}/gift_types` && method === "GET") return json({ items: [{ id: 1, name: "Gift" }] });
   if (path === `${API}/gift_categories` && method === "GET") return json({ items: [{ id: 6004, display_name: "Donation" }] });
