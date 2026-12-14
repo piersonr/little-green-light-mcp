@@ -102,6 +102,15 @@ test("a name change still voids the preview", async () => {
   assert.equal(s.writes.length, 0);
 });
 
+test("verification fails when the full gift has a different or missing owner", async () => {
+  for (const [owner, pattern] of [[99, /constituent 99, not 42/], [undefined, /did not say which constituent/]]) {
+    const s = fixture({ misbehave: g => ({ ...g, constituent_id: owner }) });
+    const r = await apply(s, await s.preview(ok));
+    assert.equal(r.verified, false, JSON.stringify(r));
+    assert.ok(r.problems.some(p => pattern.test(p.issue)), JSON.stringify(r.problems));
+  }
+});
+
 test("verification reads the full gift from gift search and fails if it is not there", async () => {
   const s = fixture({ searchMisses: true });
   const r = await apply(s, await s.preview(ok));

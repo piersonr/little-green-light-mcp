@@ -405,6 +405,11 @@ export function createGiftCreateService({
         if (full) saved = full;
         else problems.push({ gift_id: saved.id, issue: "the new gift could not be read in full from LGL's gift search, so its fields could not be verified" });
       }
+      if (full && full.constituent_id !== plan.id) {
+        problems.push({ gift_id: full.id, issue: full.constituent_id == null
+          ? "LGL's gift search did not say which constituent owns the new gift"
+          : `LGL's gift search shows the new gift on constituent ${full.constituent_id}, not ${plan.id}` });
+      }
       if (full) {
         const diff = compareGift(saved, plan.payload);
         if (diff.length) problems.push({ gift_id: saved.id, issue: "saved gift does not match the preview", fields: diff });
