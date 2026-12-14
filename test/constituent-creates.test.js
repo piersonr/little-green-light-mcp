@@ -11,14 +11,14 @@ const TYPES = {
   "/types/street_address_types": { items: [{ id: 1, name: "Home" }, { id: 2, name: "Work" }] },
 };
 
-function fixture({ existing = [], misbehave = r => r, response, failWrite } = {}) {
+function fixture({ existing = [], misbehave = r => r, response, failWrite, expandSearch = true, inFlight = new Set(), beforePost } = {}) {
   const db = structuredClone(existing);
   const addresses = new Map();
   const writes = [];
   let nextId = 5000;
   const service = createConstituentCreateService({
     capacity: async () => {},
-    inFlight: new Set(),
+    inFlight,
     read: async (path, params) => {
       if (TYPES[path]) return structuredClone(TYPES[path]);
       if (path === "/constituents/search") {
@@ -27,7 +27,8 @@ function fixture({ existing = [], misbehave = r => r, response, failWrite } = {}
         const items = db.filter(r => field === "eaddr"
           ? (r.email_addresses ?? []).some(e => e.address.toLowerCase() === v)
           : [r.first_name, r.last_name, r.org_name].some(n => (n ?? "").toLowerCase().includes(v)));
-        return { total_items: items.length, items: structuredClone(items) };
+        const rows = structuredClone(items).map(r => (expandSearch ? r : (({ email_addresses, ...rest }) => rest)(r)));
+        return { total_items: items.length, items: rows };
       }
       const m = path.match(/^\/constituents\/(\d+)(\/street_addresses)?$/);
       if (m) {
@@ -39,6 +40,7 @@ function fixture({ existing = [], misbehave = r => r, response, failWrite } = {}
     },
     post: async (body, options) => {
       assert.ok(Number.isFinite(options.notAfter));
+      if (beforePost) await beforePost();
       writes.push(structuredClone(body));
       if (failWrite) throw failWrite;
       const { street_addresses = [], ...rest } = body;
@@ -91,6 +93,39 @@ test("refuses a likely duplicate by name or email unless allowed", async () => {
     email_addresses: [{ address: "skskilton@gmail.com" }] }] });
   assert.equal((await byEmail.preview(susan)).status, "possible_duplicate");
   assert.equal((await byEmail.preview({ ...susan, allow_possible_duplicate: true })).status, "preview");
+});
+
+test("an email match counts as a duplicate even when search rows come back without email lists", async () => {
+  const s = fixture({ expandSearch: false, existing: [{ id: 12, is_org: false, first_name: "Sue", last_name: "Kaiser",
+    email_addresses: [{ address: "skskilton@gmail.com" }] }] });
+  const p = await s.preview(susan);
+  assert.equal(p.status, "possible_duplicate");
+  assert.equal(p.matching_constituents[0].id, 12);
+});
+
+test("refuses to create when an existing similar record is edited into a match after the preview", async () => {
+  const s = fixture({ existing: [{ id: 8, is_org: false, first_name: "Anna", last_name: "Skilton", email_addresses: [] }] });
+  const p = await s.preview(susan);
+  assert.equal(p.status, "preview");
+  s.db.find(r => r.id === 8).first_name = "Susan";
+  await assert.rejects(apply(s, p), /changed since the preview/);
+  assert.equal(s.writes.length, 0);
+});
+
+test("concurrent creates for different names sharing one email send only one POST", async () => {
+  const shared = new Set();
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const s = fixture({ inFlight: shared, beforePost: () => gate });
+  const a = await s.preview(susan);
+  const b = await s.preview({ ...susan, first_name: "Suzanne" });
+  const results = Promise.allSettled([apply(s, a), apply(s, b)]);
+  release();
+  const [first, second] = await results;
+  assert.equal(first.status, "fulfilled");
+  assert.equal(second.status, "rejected");
+  assert.match(second.reason.message, /already running/);
+  assert.equal(s.writes.length, 1);
 });
 
 test("refuses to create when matches changed after the preview", async () => {

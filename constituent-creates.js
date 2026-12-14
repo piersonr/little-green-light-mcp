@@ -31,8 +31,9 @@ const PHONE_FIELDS = new Set(["number", "phone_number_type_id", "is_preferred", 
 const ADDRESS_FIELDS = new Set(["street", "city", "state", "postal_code", "street_address_type_id", "is_preferred", "not_current"]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// Creates in flight in this process, keyed by normalized name, so two
-// approved previews for the same person cannot both be sent.
+// Creates in flight in this process, keyed by every identity a create claims
+// (normalized name and normalized email), so two approved previews for the
+// same person, or for different names sharing an email, cannot both be sent.
 const creating = new Set();
 
 function fail(message) { throw new LglError(message); }
@@ -139,7 +140,8 @@ export function createConstituentCreateService({
   }
 
   async function search(field, value) {
-    const payload = await read("/constituents/search", { "q[]": `${field}=${value}`, limit: 100, offset: 0 });
+    const payload = await read("/constituents/search", { "q[]": `${field}=${value}`,
+      expand: "email_addresses", limit: 100, offset: 0 });
     const items = payload?.items;
     if (!Array.isArray(items)) fail("LGL returned an unexpected search result, so duplicates cannot be ruled out. No create was prepared.");
     const total = Number(payload?.total_items);
@@ -149,19 +151,29 @@ export function createConstituentCreateService({
     return items;
   }
 
-  /** Likely matches for this person: same full name, same org name, or same email. */
+  /**
+   * Likely matches for this person: same full name, same org name, or same
+   * email. Every record LGL returns for the email search counts as an email
+   * match, whether or not its email list came back expanded, so a missing
+   * expansion fails closed rather than downgrading the match to "similar".
+   */
   async function findMatches(fields, email) {
     const byId = new Map();
+    const emailHits = new Set();
     const key = fields.is_org ? fields.org_name : fields.last_name;
     for (const r of await search("name", key)) byId.set(r.id, r);
-    if (email) for (const r of await search("eaddr", email)) byId.set(r.id, r);
+    if (email) for (const r of await search("eaddr", email)) { byId.set(r.id, r); emailHits.add(r.id); }
     const all = [...byId.values()].sort((a, b) => a.id - b.id);
     const strong = all.filter(r =>
+      emailHits.has(r.id) ||
       (email && emailsOf(r).includes(email)) ||
       (fields.is_org ? lower(r.org_name) === lower(fields.org_name)
         : lower(r.first_name) === lower(fields.first_name) && lower(r.last_name) === lower(fields.last_name)) ||
       (!fields.is_org && lower(displayName(r) || r.name) === lower(`${fields.first_name} ${fields.last_name}`)));
-    return { all, strong };
+    return { all, strong, fingerprint: fingerprint(all.map(r => ({
+      id: r.id, first_name: lower(r.first_name), last_name: lower(r.last_name), org_name: lower(r.org_name),
+      name: lower(r.name), emails: [...emailsOf(r)].sort(), strong: strong.includes(r),
+    }))) };
   }
 
   async function preview(args = {}) {
@@ -225,9 +237,10 @@ export function createConstituentCreateService({
 
     if (plans.size >= 100) fail("Too many unused previews in this server session. Restart the MCP server to clear them.");
     const token = randomBytes(24).toString("hex");
-    const lockKey = lower(isOrg ? fields.org_name : `${fields.first_name} ${fields.last_name}`);
-    plans.set(token, { payload, email, lockKey, fields, matchIds: matches.all.map(r => r.id),
-      fingerprint: fingerprint(matches.all.map(r => r.id)) });
+    const lockKeys = [`name:${lower(isOrg ? fields.org_name : `${fields.first_name} ${fields.last_name}`)}`,
+      ...(email ? [`email:${email}`] : [])];
+    plans.set(token, { payload, email, lockKeys, fields, matchIds: matches.all.map(r => r.id),
+      fingerprint: matches.fingerprint });
     return {
       status: "preview",
       new_constituent: {
@@ -264,15 +277,17 @@ export function createConstituentCreateService({
     if (confirmed !== true) fail("Explicit approval of the preview is required before applying.");
     const plan = plans.get(token);
     if (!plan) fail("Unknown or already-used preview token. Prepare a fresh preview.");
-    if (inFlight.has(plan.lockKey)) fail("A create for this name is already running. No record was sent.");
-    inFlight.add(plan.lockKey);
+    if (plan.lockKeys.some(k => inFlight.has(k))) fail("A create for this name or email is already running. No record was sent.");
+    for (const k of plan.lockKeys) inFlight.add(k);
     plans.delete(token);
     try {
       await capacity(4);
       const notAfter = Date.now() + WRITE_WINDOW_MS;
+      // Any change to the matched records' names, emails or match strength,
+      // not only to which ids came back, voids the preview.
       const again = await findMatches(plan.fields, plan.email);
-      if (fingerprint(again.all.map(r => r.id)) !== plan.fingerprint) {
-        fail("Matching constituents changed since the preview (someone may have just added this person). No record was sent. Prepare a fresh preview.");
+      if (again.fingerprint !== plan.fingerprint) {
+        fail("Matching constituents changed since the preview (someone may have just added or edited this person). No record was sent. Prepare a fresh preview.");
       }
       const response = await post(plan.payload, { notAfter });
 
@@ -336,7 +351,7 @@ export function createConstituentCreateService({
           message: "VERIFICATION FAILED: the constituent was created, but the saved data does not match the preview. Do not create it again. No retry or rollback was attempted; review the record in LGL.",
         } : {}),
       };
-    } finally { inFlight.delete(plan.lockKey); }
+    } finally { for (const k of plan.lockKeys) inFlight.delete(k); }
   }
 
   return { preview, apply };
