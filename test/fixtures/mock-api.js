@@ -7,6 +7,7 @@ let record = { id: 42, is_org: false, first_name: "Alex", last_name: "Example",
 let addresses = [{ id: 7, street: "1 Old Rd", city: "Moraga", state: "CA", postal_code: "94556",
   country: null, county: null, seasonal: false, street_address_type_id: 1, street_type_name: "Home",
   is_preferred: true, not_current: false }];
+let gifts = [];
 const json = value => ({ ok: true, json: async () => structuredClone(value) });
 
 globalThis.fetch = async (input, options = {}) => {
@@ -41,5 +42,16 @@ globalThis.fetch = async (input, options = {}) => {
   if (path === `${API}/types/street_address_types` && method === "GET") {
     return json({ items: [{ id: 1, name: "Home" }, { id: 2, name: "Work" }] });
   }
+  if (path === `${API}/constituents/42/gifts`) {
+    if (method === "GET") return json({ total_items: gifts.length, items: gifts });
+    if (method === "POST") {
+      const { gift_type_name, ...body } = JSON.parse(options.body);
+      gifts.push({ id: 900 + gifts.length, constituent_id: 42, gift_type_name, ...body });
+      return json({ id: 900 + gifts.length - 1 });
+    }
+  }
+  if (path === `${API}/funds` && method === "GET") return json({ items: [{ id: 2454, name: "Shades" }] });
+  if (path === `${API}/gift_types` && method === "GET") return json({ items: [{ id: 1, name: "Gift" }] });
+  if (path === `${API}/gift_categories` && method === "GET") return json({ items: [{ id: 6004, display_name: "Donation" }] });
   throw new Error("Unexpected offline test request");
 };

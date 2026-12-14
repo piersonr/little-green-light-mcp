@@ -158,6 +158,15 @@ function validateFields(input, { requireAll }) {
   return out;
 }
 
+/**
+ * Validate a complete new US address (street, city, state, postal_code, and an
+ * optional address_type). Pure; no request. Shared with constituent-creates.js
+ * so a new donor's address follows the same split-field rules.
+ */
+export function validateNewAddress(input) {
+  return validateFields(input, { requireAll: true });
+}
+
 function stable(value) {
   if (Array.isArray(value)) return value.map(stable);
   if (value && typeof value === "object") {

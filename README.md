@@ -2,10 +2,35 @@
 
 A [MCP](https://modelcontextprotocol.io) server for the Little Green Light donor CRM.
 Any stdio MCP client can look up constituents, list gifts in a date range, fetch
-one person's giving history, and preview and apply approved constituent name and
-street-address edits.
+one person's giving history, preview and apply approved constituent name and
+street-address edits, and preview and apply approved new constituents and gifts.
 
 The server name is `lgl-mcp`. How you register it depends on the host — see Setup.
+
+## New constituents and gifts
+
+`preview_create_constituent` / `apply_create_constituent` create one individual
+(first and last name) or organization (`is_org`, `org_name`), with an optional
+email, phone and one US street address in split fields. The preview first
+searches LGL by name and email; a likely match returns `possible_duplicate` and
+no token, unless `allow_possible_duplicate: true` is passed after the user
+confirms it is a different person. Apply re-runs that search, refuses if its
+results changed, sends one `POST /constituents` and verifies names, email, phone
+and address. LGL generates addressee and salutation at creation when omitted.
+
+`preview_add_gift` / `apply_add_gift` add one gift to an existing constituent.
+Fund, appeal, campaign, gift type (default Gift), gift category (default
+Donation) and payment type accept an id or an exact name. Amounts must be
+positive with at most two decimals; dates must be real and not in the future;
+a deposit date cannot precede the gift date. A gift with the same amount and
+date, or the same check number and amount, returns `possible_duplicate` unless
+`allow_duplicate: true`. Apply re-reads the constituent and every gift, refuses
+if anything changed, sends one `POST /constituents/{id}/gifts`, and verifies
+exactly one new gift whose saved fields match what was sent. A sent field LGL
+does not return fails verification. Existing gifts are never edited or deleted,
+and custom fields, soft credits, ack templates and Stewards are not set.
+
+`list_payment_types` and `list_campaigns` join the cached lookups.
 
 ## Bounded name updates
 
@@ -13,8 +38,8 @@ The eight lookup tools remain read-only: `lgl.js` exposes only a `GET` request f
 Two separate modules hold the only write transports. `name-updates.js` sends a
 single name-only `PATCH` to an existing constituent. `address-updates.js` (below)
 adds one street address or edits one existing one. There are no delete, gift,
-email, phone, group, note, or relationship write tools, and no way to create a
-constituent. Both writers share one per-constituent lock, so a name update and an
+email, phone, group, note, or relationship edit tools; new constituents and
+new gifts go through their own previewed create tools (below). Both writers share one per-constituent lock, so a name update and an
 address update never overlap on the same record.
 
 1. Call `preview_constituent_name_update` with an exact constituent ID and explicit
