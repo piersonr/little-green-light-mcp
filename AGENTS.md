@@ -119,15 +119,40 @@ durable choices for a general donation.
 
 | Channel | Path |
 |---|---|
-| LGL Forms on `/donate/` | Submission lands in **Forms → Submission Queue** and becomes a gift only when a human clicks Save |
-| Peer fundraiser Stripe links | `mcf-peer-fundraising` plugin webhook, automatic |
-| Standalone Stripe link (QR code at the Commons) | No sync as of 2026-10-14 |
-| PayPal hosted button | No sync as of 2026-10-14 |
+| LGL Forms (MCF Widget on `/donate/`, Memorial / Honor) | LGL saves the gift itself, usually within a minute. "Require review before saving?" is unticked on both forms |
+| Peer fundraiser Stripe links | `mcf-peer-fundraising` plugin webhook, automatic for one-time payments |
+| Standalone Stripe link (QR code at the Commons) | `mcf-peer-fundraising` plugin webhook, automatic for one-time payments since October 2026. Recorded under General Fund and the Website Donation appeal |
+| PayPal hosted button | **No sync, and no plugin alert. Enter these by hand.** The plugin supports PayPal, but it is not set up on the live site |
 
-The Forms queue is the trap: a $500 donation sat there unnoticed for four days
-in October because no submission notification was switched on. Notifications are
-now enabled on both forms. A gift that is in Stripe but absent from LGL is
-usually sitting in that queue, not lost.
+Checked 2027-01-01 against both forms' LGL Integration settings, the production
+plugin's configuration and gift ledger, and December's gifts in LGL.
+
+**Before entering any gift by hand:**
+
+- Search LGL for it first, whatever the channel.
+- If a Stripe link gift (peer or standalone) is missing from LGL, check **Peer
+  Fundraising → LGL review** in WordPress. It may be waiting for a donor match or
+  retrying every 15 minutes, and a hand entry would be duplicated when it syncs.
+- The plugin does not send recurring Stripe link payments to LGL, and sends no
+  "New donation" alert for them. Those do need entering by hand.
+
+The Forms queue used to be the trap: a $500 donation sat there unnoticed for four
+days in October, when forms needed a human to click Save and no submission
+notification was switched on. If "Require review before saving?" is ever ticked
+again, gifts will wait there. A form gift that is in Stripe but absent from LGL is
+most likely in **Forms → Submission Queue**, not lost.
+
+**The MCF Widget form's internal notification email is off on purpose** (Rob's
+decision, 2026-12-31). Do not turn it back on for one-time gifts. The
+`mcf-peer-fundraising` plugin already emails `fundraising@` a "New donation: …"
+alert for each one. It waits up to an hour for LGL to create the gift, then goes
+out on Stripe's next retry even without one, so an alert with no Little Green
+Light link does not confirm the gift is in LGL. The plugin does not reliably alert
+for recurring gifts, so if the form offers monthly giving again, turn the LGL
+email back on with a conditional rule on each recipient: "Payment is recurring?"
+doesn't equal "No". The form's donor confirmation email is a separate setting and
+stays on. The Memorial / Honor form still sends its own notification as well as
+the plugin's alert, so two emails there can be one gift.
 
 Stripe payments carrying `form_name` metadata belong to LGL Forms. Any other
 sync must skip them or the gift is recorded twice.
